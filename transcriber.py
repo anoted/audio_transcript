@@ -21,6 +21,7 @@ import importlib.util
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -297,6 +298,7 @@ class App:
         ttk.Button(session_row, text="Save", command=self.save).pack(side="left")
         ttk.Button(session_row, text="Copy All", command=self.copy_all).pack(side="left", padx=4)
         ttk.Button(session_row, text="Clear", command=self.clear).pack(side="left")
+        ttk.Button(session_row, text="Open Folder", command=self.open_folder).pack(side="left", padx=(4, 0))
         # Off (default): new text continues after the last transcribed text, wherever you edit.
         self.at_cursor = tk.BooleanVar(value=False)
         ttk.Checkbutton(session_row, text="Insert at cursor",
@@ -465,6 +467,16 @@ class App:
             f.write(f"# {title}\n\nSaved: {saved_at}\n\n{self.report_markdown()}")
         self.saved_path = path
         self.status_var.set(f"Saved to {path}")
+
+    def open_folder(self):
+        os.makedirs(SAVE_DIR, exist_ok=True)
+        try:
+            if sys.platform == "win32":
+                os.startfile(SAVE_DIR)
+            else:
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", SAVE_DIR])
+        except OSError as e:
+            messagebox.showerror("Open Folder", f"Couldn't open {SAVE_DIR}:\n{e}")
 
     def report_markdown(self):
         """Instruction + raw transcript, ready to paste into an LLM."""

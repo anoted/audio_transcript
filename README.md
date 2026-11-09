@@ -26,7 +26,7 @@ save as Markdown for an LLM to summarize.
 - **Edit while it listens:** new text continues right after the last transcribed text, wherever
   your cursor is, and the view only auto-scrolls when you're already at the bottom. Tick
   **Insert at cursor** to have it typed at the cursor instead.
-- **Save** (Ctrl+S) writes `saved_histories/<session>.md`; **Copy All** puts the same text on the clipboard
+- **Save** (Ctrl+S) writes `saved_histories/<session>.md`; **Copy All** puts the same text on the clipboard; **Open Folder** opens `saved_histories/` in your file manager
 - The saved file starts with an instruction block asking an LLM for a summary, key decisions and next steps
 
 ## How it works
