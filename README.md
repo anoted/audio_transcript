@@ -9,7 +9,15 @@ save as Markdown for an LLM to summarize.
 
 ## Features
 
-- Transcribes the mic and a WASAPI loopback of the default speaker simultaneously
+- Transcribes the mic and the computer audio (a WASAPI loopback of your speakers or headphones)
+  simultaneously
+- **Follows your devices:** plug in headphones or change the Windows default and it switches along;
+  after a disconnect it reconnects, and trouble with one source never stops the other. You can also
+  pick a fixed mic and output, and switch each source on or off while it runs
+- **No double text without headphones:** words the mic only picked up from the speakers are left out
+  of `[Mic]`
+- A level bar per source shows that it is being heard (green = speech). If the computer audio bar
+  stays empty during a call, pick the output that your call app uses
 - Runs locally — no audio leaves your machine
 - **Battery friendly:** everything runs on the CPU with a few threads; the GPU is never touched
   unless you tick **Use GPU** (Whisper only)
@@ -25,9 +33,14 @@ save as Markdown for an LLM to summarize.
   [faster-whisper](https://github.com/SYSTRAN/faster-whisper).
 - **Edit while it listens:** new text continues right after the last transcribed text, wherever
   your cursor is, and the view only auto-scrolls when you're already at the bottom. Tick
-  **Insert at cursor** to have it typed at the cursor instead.
-- **Save** (Ctrl+S) writes `saved_histories/<session>.md`; **Copy All** puts the same text on the clipboard
+  **Insert at cursor** to have it typed at the cursor instead. Paragraphs start with the time
+  they were spoken; untick **Times** to leave that out.
+- **Save** (Ctrl+S) writes `saved_histories/<session>.md`; **Copy All** puts the same text on the clipboard; **Open Folder** opens `saved_histories/` in your file manager
+- **Crash safe:** unsaved text is backed up every 5 seconds and comes back after a crash, and closing
+  the window offers to save
 - The saved file starts with an instruction block asking an LLM for a summary, key decisions and next steps
+- Remembers your devices, language and model (but not **Use GPU**, so a forgotten tick can't drain
+  the battery)
 
 ## How it works
 
@@ -38,7 +51,8 @@ flowchart LR
     capMic -- "phrase" --> q[["Phrase queue"]]
     capPc -- "phrase" --> q
     q --> asr["Parakeet or Whisper<br/>(one shared model, CPU)"]
-    asr --> ui["Transcript window<br/>[Mic] … / [PC] …"]
+    asr -- "timed words" --> order["Drop echo,<br/>sort by start time"]
+    order --> ui["Transcript window<br/>[Mic] … / [PC] …"]
     ui -- "Save / Copy All" --> md["saved_histories/#lt;session#gt;.md"]
 ```
 
@@ -46,22 +60,28 @@ Each capture thread cuts its audio into phrases like this:
 
 ```mermaid
 flowchart TD
-    listen["Listening<br/>(tracks noise floor)"] -- "loud block" --> phrase["Recording phrase<br/>(with 0.3 s pre-roll)"]
-    phrase -- "0.6 s silence<br/>or 10 s max" --> check{"≥ 0.3 s<br/>of speech?"}
+    listen["Listening<br/>(Silero VAD)"] -- "speech" --> phrase["Recording phrase<br/>(with 0.4 s pre-roll)"]
+    phrase -- "0.6 s pause<br/>or 15 s max" --> check{"≥ 0.13 s<br/>of speech?"}
     check -- "yes" --> queue[["Phrase queue"]]
     check -- "no, drop" --> listen
 ```
 
-1. Each source is recorded in 100 ms blocks at 16 kHz on its own thread.
-2. A running noise floor decides what counts as "loud". Speech starts a phrase; 0.6 s of
-   silence ends it (after 5 s it's cut at the next short pause, hard cut at 10 s, so text
-   shows up within a few seconds even during nonstop speech). Blips under 0.3 s are dropped.
-3. Finished phrases go into one shared queue and a single speech model transcribes them in
-   arrival order, typically 0.1–0.4 s after the phrase ends. A tiny VAD (Silero) skips
-   non-speech first, so noise costs almost nothing.
-4. Text lands in the window tagged with its source. The gray line under the transcript shows
-   what's happening live (`hearing speech…`, `transcribing…`); the status bar below it shows the
-   model state, including the first-use download, and any errors.
+1. Each source is recorded at 16 kHz on its own thread, which checks once a second whether the
+   device it should record has changed. Windows buffers up to 10 s, so nothing is lost while the
+   model loads.
+2. A tiny speech detector (Silero VAD, 0.3% of a CPU core) tells speech from noise. It works from the
+   first moment, for quiet voices, and with a fan running. Speech starts a phrase; a 0.6 s pause ends
+   it. After 6 s a 0.3 s pause is enough, and nonstop speech is cut after 15 s at the quietest spot,
+   so words stay whole.
+3. Finished phrases go into one shared queue and a single speech model turns them into words with
+   times. Parakeet takes 0.2 to 1 second for that, depending on the length of the phrase.
+4. Without headphones the mic hears the speakers, too. A `[Mic]` word is dropped if the same word was
+   said at the same moment in the PC audio; what you say yourself stays. (Talking over someone on
+   speakers is still harder to recognize, so headphones give the best result.)
+5. Text lands in the window in the order people started talking, tagged with its source. The line
+   under the transcript shows what's happening live (`hearing speech…`, `transcribing…`, how far
+   behind it is if the model can't keep up) and why a source can't be recorded; the status bar below
+   it shows the model state and any errors.
 
 ## Install and run
 
@@ -82,7 +102,11 @@ run.bat             & rem add --gpu to also install the CUDA libraries for "Use 
 The first run creates `.build-venv` and installs `requirements.txt` into it; later runs
 reinstall only when a requirements file changed.
 
-Build your own `dist\transcriber.exe` with `build.bat`.
+Build your own `dist\transcriber.exe` with `build.bat`. The tests need no microphone or model download:
+
+```bat
+.build-venv\Scripts\python -m unittest discover tests
+```
 
 **Linux** (`setup.sh` and `run.sh` are for Linux only)
 
@@ -94,15 +118,33 @@ Build your own `dist\transcriber.exe` with `build.bat`.
 > Computer-audio capture relies on loopback recording, which works out of the box with
 > WASAPI on Windows and PulseAudio/PipeWire monitor sources on Linux.
 
+Settings, the backup of unsaved text and `errors.log` are in `%LOCALAPPDATA%\SpeechTranscriber`
+(Linux: `~/.local/share/SpeechTranscriber`).
+
 ### Power and GPU
 
 Parakeet (2 threads) and Whisper (4 threads, int8) run on the CPU by default, so a laptop's
-discrete GPU can stay asleep on battery. Parakeet on the CPU is slightly faster than Whisper
-`base.en` (~0.5 s vs ~0.65 s per 6 s phrase) and more accurate than any Whisper size listed here.
+discrete GPU can stay asleep on battery (measured with an RTX 4070: powered off all the time).
+Parakeet is more accurate than any Whisper size listed here and also needs the least energy. For an
+8 s phrase on an i9-14900HX:
+
+| Model | Time | CPU time | Energy |
+|---|---|---|---|
+| **Parakeet v2** | 0.6 s | 1.0 s | ~14 J |
+| Whisper `base.en` | 0.5 s | 1.9 s | ~20 J |
+| Whisper `small.en` | 1.4 s | 5.4 s | ~48 J |
+
+Listening while nobody talks takes 2% of one core. Windows moves programs in the background to its
+slow efficiency cores, where a phrase takes up to 5 times as long without saving energy. So the app
+asks for the fast cores, but only while it transcribes.
+
+While it records, the app keeps the PC from going to sleep by itself, so press **Stop** when you're
+done.
 
 **Use GPU** (Whisper only) needs CUDA 12 cuBLAS and cuDNN 9, from `run.bat --gpu` /
 `./setup.sh --gpu` (`requirements-gpu.txt`). The exe doesn't bundle them, so it needs those DLLs
 on `PATH`. If the GPU can't be used, the app runs on CPU and the status bar says `GPU unavailable`.
+The box is unticked again at every start.
 
 ## Saved file format
 
@@ -117,8 +159,8 @@ Make a Markdown report on what was discussed. What are the next steps? ...
 
 ## RAW:
 
-[PC] Okay, looks like everyone's here. Let's start with the release timeline.
-[Mic] Sure. The build is green and I pushed the installer this morning.
+15:00:12 [PC] Okay, looks like everyone's here. Let's start with the release timeline.
+15:00:18 [Mic] Sure. The build is green and I pushed the installer this morning.
 ```
 
 ## License
